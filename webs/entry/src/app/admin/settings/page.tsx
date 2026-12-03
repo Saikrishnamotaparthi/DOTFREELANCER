@@ -1,14 +1,12 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { useAuth } from "@/context/AuthContext";
+import { useAuth, SUPER_ADMIN_EMAIL } from "@/context/AuthContext";
 import { useRouter } from "next/navigation";
 import { collection, query, orderBy, onSnapshot, doc, setDoc, deleteDoc, Timestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { generateAdminInviteHtml, generateAdminRevokeHtml } from "@/lib/email-template";
 import { AdminUser } from "@/types";
 import Link from "next/link";
-import Logo from "@/components/ui/Logo";
 import Button from "@/components/ui/Button";
 import Card from "@/components/ui/Card";
 import Input from "@/components/ui/Input";
@@ -21,20 +19,17 @@ export default function AccessSettingsPage() {
   const [admins, setAdmins] = useState<AdminUser[]>([]);
   const [adminsLoading, setAdminsLoading] = useState(true);
 
-  // Form inputs
   const [newEmail, setNewEmail] = useState("");
   const [actionLoading, setActionLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  // Restrict access to Super Admin only
   useEffect(() => {
     if (!loading && (!user || role !== "super-admin")) {
       router.replace("/admin");
     }
   }, [user, role, loading, router]);
 
-  // Subscribe to admin list
   useEffect(() => {
     if (role !== "super-admin") return;
 
@@ -43,8 +38,8 @@ export default function AccessSettingsPage() {
       q,
       (snapshot) => {
         const adminList: AdminUser[] = [];
-        snapshot.forEach((doc) => {
-          adminList.push(doc.data() as AdminUser);
+        snapshot.forEach((docSnap) => {
+          adminList.push(docSnap.data() as AdminUser);
         });
         setAdmins(adminList);
         setAdminsLoading(false);
@@ -58,51 +53,48 @@ export default function AccessSettingsPage() {
     return () => unsubscribe();
   }, [role]);
 
-  // Grant Access Handler
   const handleAddAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
     setSuccess("");
 
     const emailFormatted = newEmail.toLowerCase().trim();
-    if (!emailFormatted) return;
+    if (!emailFormatted || !user) return;
 
-    if (emailFormatted === "hello@dotfreelancer.in") {
+    if (emailFormatted === SUPER_ADMIN_EMAIL) {
       setError("This email is the hardcoded Super Admin and does not need to be added.");
       return;
     }
 
     setActionLoading(true);
     try {
-      // 1. Write user email record to Firestore
       const docRef = doc(db, "admin_access", emailFormatted);
       await setDoc(docRef, {
         email: emailFormatted,
-        addedBy: user?.email || "Super Admin",
+        addedBy: user.email || "Super Admin",
         addedAt: Timestamp.now(),
       });
 
       setSuccess(`Access successfully granted to: ${emailFormatted}`);
       setNewEmail("");
 
-      // 2. Dispatch Invitation Email
       try {
-        const appUrl = window.location.origin;
-        const emailHtml = generateAdminInviteHtml(emailFormatted, user?.email || "Super Admin", appUrl);
-        
+        const idToken = await user.getIdToken();
         await fetch("/api/email", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${idToken}`,
+          },
           body: JSON.stringify({
+            type: "admin_invite",
             to: emailFormatted,
-            subject: "dotentry: Administration Access Granted",
-            html: emailHtml,
           }),
         });
       } catch (emailErr) {
         console.warn("Failed to send welcome email:", emailErr);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
       setError("Database write failed. Check your security rules.");
     } finally {
@@ -110,8 +102,8 @@ export default function AccessSettingsPage() {
     }
   };
 
-  // Revoke Access Handler
   const handleRevokeAdmin = async (email: string) => {
+    if (!user) return;
     if (!confirm(`Are you sure you want to revoke admin access for "${email}"?\nThey will immediately be locked out of the dashboard.`)) {
       return;
     }
@@ -119,22 +111,22 @@ export default function AccessSettingsPage() {
     setError("");
     setSuccess("");
     try {
-      // 1. Delete user email record from Firestore
       const docRef = doc(db, "admin_access", email);
       await deleteDoc(docRef);
 
       setSuccess(`Access successfully revoked for: ${email}`);
 
-      // 2. Dispatch Revocation Warning Email
       try {
-        const emailHtml = generateAdminRevokeHtml(email, user?.email || "Super Admin");
+        const idToken = await user.getIdToken();
         await fetch("/api/email", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${idToken}`,
+          },
           body: JSON.stringify({
+            type: "admin_revoke",
             to: email,
-            subject: "dotentry: Administration Access Revoked",
-            html: emailHtml,
           }),
         });
       } catch (emailErr) {
@@ -147,12 +139,11 @@ export default function AccessSettingsPage() {
   };
 
   if (loading || !user || role !== "super-admin") {
-    return null; // Redirecting
+    return null;
   }
 
   return (
     <div className="flex-1 w-full max-w-4xl mx-auto p-4 md:p-8 flex flex-col gap-6">
-      {/* Back to dashboard */}
       <div className="flex items-center gap-2">
         <Link href="/admin" className="text-text-secondary hover:text-white flex items-center gap-1 text-sm font-semibold transition-colors">
           <ArrowLeft className="h-4 w-4" />
@@ -161,8 +152,6 @@ export default function AccessSettingsPage() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        
-        {/* Left side: Add New Admin */}
         <div className="lg:col-span-5 flex flex-col gap-6">
           <Card className="flex flex-col gap-6" heavy>
             <div className="flex items-center gap-3">
@@ -207,7 +196,6 @@ export default function AccessSettingsPage() {
           </Card>
         </div>
 
-        {/* Right side: Current Admins list */}
         <div className="lg:col-span-7 flex flex-col gap-6">
           <Card className="flex-1 flex flex-col min-h-[350px]">
             <h2 className="font-bold text-white mb-4 flex items-center gap-2">
@@ -225,11 +213,10 @@ export default function AccessSettingsPage() {
               </div>
             ) : (
               <div className="flex-1 flex flex-col gap-3 overflow-y-auto max-h-[380px] pr-1">
-                {/* Special entry for Super Admin (view-only) */}
                 <div className="p-4 bg-brand-primary/5 border border-brand-primary/20 rounded-xl flex items-center justify-between text-sm">
                   <div>
                     <p className="font-bold text-white flex items-center gap-1.5">
-                      hello@dotfreelancer.in
+                      {SUPER_ADMIN_EMAIL}
                       <span className="text-[9px] font-bold text-brand-accent bg-brand-primary/25 border border-brand-primary/30 px-1.5 py-0.5 rounded uppercase">
                         Super Admin
                       </span>
@@ -241,13 +228,13 @@ export default function AccessSettingsPage() {
                 </div>
 
                 {admins.map((adm) => {
-                  const addedDate = adm.addedAt instanceof Timestamp 
+                  const addedDate = adm.addedAt instanceof Timestamp
                     ? adm.addedAt.toDate().toLocaleDateString()
                     : new Date(adm.addedAt).toLocaleDateString();
 
                   return (
-                    <div 
-                      key={adm.email} 
+                    <div
+                      key={adm.email}
                       className="p-4 bg-navy-900/60 border border-white/5 rounded-xl flex items-center justify-between text-sm hover:border-white/10"
                     >
                       <div className="truncate max-w-[70%]">
@@ -267,7 +254,7 @@ export default function AccessSettingsPage() {
                         variant="danger"
                         size="sm"
                         className="py-1.5 px-2 rounded-lg"
-                        onClick={() => handleRevokeAdmin(adm.email)}
+                        onClick={() => void handleRevokeAdmin(adm.email)}
                         aria-label="Revoke Access"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -279,15 +266,14 @@ export default function AccessSettingsPage() {
             )}
           </Card>
         </div>
-
       </div>
 
-      {/* Footer for admin settings */}
       <div className="text-center text-[10px] font-mono uppercase tracking-[0.12em] text-text-muted mt-8">
         Developed by{" "}
-        <a 
-          href="https://www.dotfreelancer.in/" 
-          target="_blank" 
+        <a
+          href="https://www.dotfreelancer.in/"
+          target="_blank"
+          rel="noopener noreferrer"
           className="text-brand-primary font-bold hover:underline"
         >
           dotfreelancer.in

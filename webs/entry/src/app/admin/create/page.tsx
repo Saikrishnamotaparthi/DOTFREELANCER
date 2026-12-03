@@ -6,9 +6,11 @@ import { useRouter } from "next/navigation";
 import { doc, collection, setDoc, writeBatch } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { generateEventPasskey } from "@/utils/passkey";
-import { generateEventNotificationHtml } from "@/lib/email-template";
+import {
+  parseParticipantSpreadsheet,
+  downloadSampleParticipantsXlsx,
+} from "@/utils/spreadsheet";
 import { ExcelRow } from "@/types";
-import * as XLSX from "xlsx";
 import Link from "next/link";
 import Logo from "@/components/ui/Logo";
 import Button from "@/components/ui/Button";
@@ -20,104 +22,59 @@ export default function CreateEventPage() {
   const { user, role, loading } = useAuth();
   const router = useRouter();
 
-  // Form states
   const [name, setName] = useState("");
   const [date, setDate] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [parsedData, setParsedData] = useState<ExcelRow[]>([]);
+  const [duplicatesSkipped, setDuplicatesSkipped] = useState(0);
   const [errorMessage, setErrorMessage] = useState("");
-  
-  // Progress states
+
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState("");
 
-  // Redirect unauthorized users
   React.useEffect(() => {
     if (!loading && (role === "none" || !user)) {
       router.replace("/admin");
     }
   }, [user, role, loading, router]);
 
-  // Excel File Parsing Handler
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setErrorMessage("");
     setParsedData([]);
+    setDuplicatesSkipped(0);
     const selectedFile = e.target.files?.[0];
-    if (!selectedFile) return;
+    if (!selectedFile) {
+      setFile(null);
+      return;
+    }
 
     setFile(selectedFile);
-    const reader = new FileReader();
-
-    reader.onload = (evt) => {
-      try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: "binary" });
-        const wsname = wb.SheetNames[0];
-        const ws = wb.Sheets[wsname];
-        const rows = XLSX.utils.sheet_to_json(ws) as any[];
-
-        if (rows.length === 0) {
-          setErrorMessage("The uploaded spreadsheet is empty.");
-          return;
-        }
-
-        // Validate headers (MUST contain row_id/Row ID/ticket_id and name/Name/Full Name)
-        const sampleRow = rows[0];
-        const keys = Object.keys(sampleRow).map((k) => k.toLowerCase());
-        
-        const rowIdKey = Object.keys(sampleRow).find(
-          (k) => k.toLowerCase() === "row_id" || k.toLowerCase() === "row id" || k.toLowerCase() === "ticket_id"
-        );
-        const nameKey = Object.keys(sampleRow).find(
-          (k) => k.toLowerCase() === "name" || k.toLowerCase() === "full name"
-        );
-
-        if (!rowIdKey || !nameKey) {
-          setErrorMessage(
-            "Spreadsheet must contain a 'row_id' (or 'ticket_id') column and a 'name' column."
-          );
-          return;
-        }
-
-        // Format data
-        const formattedData: ExcelRow[] = rows
-          .map((row) => ({
-            row_id: row[rowIdKey]?.toString().trim() || "",
-            name: row[nameKey]?.toString().trim() || "",
-          }))
-          .filter((row) => row.row_id && row.name);
-
-        if (formattedData.length === 0) {
-          setErrorMessage("Could not parse any valid rows with both ID and Name.");
-          return;
-        }
-
-        setParsedData(formattedData);
-      } catch (err) {
-        console.error(err);
-        setErrorMessage("Failed to read the Excel file. Verify file format.");
-      }
-    };
-
-    reader.readAsBinaryString(selectedFile);
+    try {
+      const result = await parseParticipantSpreadsheet(selectedFile);
+      setParsedData(result.rows);
+      setDuplicatesSkipped(result.duplicatesSkipped);
+    } catch (err: unknown) {
+      console.error(err);
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Failed to read the spreadsheet. Verify file format.";
+      setErrorMessage(message);
+    }
   };
 
-  const downloadSampleExcel = () => {
-    const sampleData = [
-      { row_id: "1001", name: "John Doe" },
-      { row_id: "1002", name: "Jane Smith" },
-      { row_id: "1003", name: "Alex Johnson" },
-    ];
-    const ws = XLSX.utils.json_to_sheet(sampleData);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Sample Guest List");
-    XLSX.writeFile(wb, "dotentry_sample_guest_list.xlsx");
+  const handleDownloadSample = async () => {
+    try {
+      await downloadSampleParticipantsXlsx();
+    } catch (err) {
+      console.error("Failed to generate sample Excel file:", err);
+      setErrorMessage("Failed to generate sample spreadsheet.");
+    }
   };
 
-  // Submit Handler
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !date || parsedData.length === 0 || !user) {
+    if (!name.trim() || !date || parsedData.length === 0 || !user) {
       setErrorMessage("Please fill in all details and upload a valid participant sheet.");
       return;
     }
@@ -127,16 +84,29 @@ export default function CreateEventPage() {
     setErrorMessage("");
 
     try {
-      // 1. Generate passkey mapping
-      const { passKeySeries, accessCode } = generateEventPasskey(name);
-      
+      const { passKeySeries, accessCode } = generateEventPasskey();
       const eventsRef = collection(db, "events");
-      const newEventDocRef = doc(eventsRef); // Auto-generate ID
+      const newEventDocRef = doc(eventsRef);
       const eventId = newEventDocRef.id;
-
-      // 2. Upload participants in concurrent chunks of 500
-      const chunkSize = 500;
       const totalParticipants = parsedData.length;
+
+      // Create parent event document first (initially paused until upload completes) so no orphaned subcollections remain if interrupted
+      setUploadProgress("Initializing event record...");
+      await setDoc(newEventDocRef, {
+        id: eventId,
+        name: name.trim(),
+        date,
+        createdAt: Date.now(),
+        createdBy: user.uid,
+        passKeySeries,
+        accessCode,
+        participantsCount: totalParticipants,
+        checkedInCount: 0,
+        status: "paused",
+      });
+
+      // Upload participants in chunks of 500
+      const chunkSize = 500;
       const totalChunks = Math.ceil(totalParticipants / chunkSize);
 
       for (let i = 0; i < totalChunks; i++) {
@@ -161,61 +131,49 @@ export default function CreateEventPage() {
         await batch.commit();
       }
 
-      // 3. Set parent event meta doc in Firestore
-      setUploadProgress("Finalizing event creation...");
-      const eventMeta = {
-        id: eventId,
-        name: name.trim(),
-        date,
-        createdAt: Date.now(),
-        createdBy: user.uid,
-        passKeySeries,
-        accessCode,
-        participantsCount: totalParticipants,
-        checkedInCount: 0,
-        status: "active",
-      };
-      await setDoc(newEventDocRef, eventMeta);
+      // Activate event once all participants are committed
+      setUploadProgress("Activating event...");
+      await setDoc(
+        newEventDocRef,
+        { status: "active" },
+        { merge: true }
+      );
 
-      // 4. Send admin logs notification email asynchronously
+      // Send admin logs notification email via authenticated endpoint
       try {
-        const contactEmail = process.env.CONTACT_TO_EMAIL || "hello@dotfreelancer.in";
-        const appUrl = window.location.origin;
-        const emailHtml = generateEventNotificationHtml(
-          name,
-          `Event created successfully.<br/>Access Code: ${accessCode}<br/>Total Registered Participants: ${totalParticipants}`,
-          appUrl
-        );
-
+        const idToken = await user.getIdToken();
         await fetch("/api/email", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${idToken}`,
+          },
           body: JSON.stringify({
-            to: contactEmail,
-            subject: `dotentry Alert: Event Created - ${name}`,
-            html: emailHtml,
+            type: "event_created",
+            eventName: name.trim(),
+            accessCode,
+            participantsCount: totalParticipants,
           }),
         });
       } catch (emailErr) {
         console.warn("Failed to dispatch log email:", emailErr);
       }
 
-      // Redirect back to admin dashboard
       router.push("/admin");
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      setErrorMessage("Database write transaction failed: " + (err.message || "Unknown error"));
+      const message = err instanceof Error ? err.message : "Unknown error";
+      setErrorMessage("Database write transaction failed: " + message);
       setIsSubmitting(false);
     }
   };
 
   if (loading || !user || role === "none") {
-    return null; // Handled by auto redirect
+    return null;
   }
 
   return (
     <div className="flex-1 w-full max-w-3xl mx-auto p-4 md:p-8 flex flex-col gap-6">
-      {/* Back to dashboard */}
       <div className="flex items-center gap-2">
         <Link href="/admin" className="text-text-secondary hover:text-white flex items-center gap-1 text-sm font-semibold transition-colors">
           <ArrowLeft className="h-4 w-4" />
@@ -258,33 +216,32 @@ export default function CreateEventPage() {
             />
           </div>
 
-          {/* Excel Uploader Area */}
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
               <label className="text-xs font-semibold text-text-secondary uppercase tracking-wider">
-                Participant guest list (.xlsx / .xls / .csv)
+                Participant guest list (.xlsx / .csv)
               </label>
               <button
                 type="button"
-                onClick={downloadSampleExcel}
+                onClick={() => void handleDownloadSample()}
                 className="text-[10px] font-mono tracking-wider text-brand-accent hover:underline flex items-center gap-1 cursor-pointer bg-transparent border-none outline-none py-1"
               >
                 <Download className="h-3 w-3" />
                 Download Sample Excel
               </button>
             </div>
-            
+
             <div className="relative group border-2 border-dashed border-white/10 hover:border-brand-primary/30 rounded-xl transition-all duration-300 bg-navy-950/40 hover:bg-navy-950/60 overflow-hidden min-h-[160px] flex flex-col items-center justify-center p-6 text-center cursor-pointer">
               <input
                 type="file"
-                accept=".xlsx, .xls, .csv"
-                onChange={handleFileChange}
+                accept=".xlsx, .csv"
+                onChange={(e) => void handleFileChange(e)}
                 disabled={isSubmitting}
                 className="absolute inset-0 opacity-0 cursor-pointer w-full h-full z-10"
               />
-              
+
               <Upload className="h-8 w-8 text-brand-primary mb-3 group-hover:scale-110 transition-transform" />
-              
+
               {file ? (
                 <div className="flex flex-col items-center">
                   <span className="font-semibold text-white text-sm flex items-center gap-1.5">
@@ -293,11 +250,12 @@ export default function CreateEventPage() {
                   </span>
                   <span className="text-xs text-brand-accent mt-1 font-mono">
                     Parsed {parsedData.length} valid participant records
+                    {duplicatesSkipped > 0 ? ` (${duplicatesSkipped} duplicate IDs skipped)` : ""}
                   </span>
                 </div>
               ) : (
                 <div>
-                  <p className="text-sm font-semibold text-white">Click or drag Excel sheet to upload</p>
+                  <p className="text-sm font-semibold text-white">Click or drag Excel/CSV sheet to upload</p>
                   <p className="text-xs text-text-muted mt-1 max-w-sm mx-auto">
                     Guest list sheets must contain columns labeled <code className="text-brand-accent font-mono">row_id</code> (or ticket_id) and <code className="text-brand-accent font-mono">name</code>.
                   </p>
@@ -306,7 +264,6 @@ export default function CreateEventPage() {
             </div>
           </div>
 
-          {/* Validation Alerts */}
           {errorMessage && (
             <div className="flex items-center gap-2 p-3 rounded-lg bg-red-950/40 border border-red-500/25 text-red-400 text-sm">
               <AlertCircle className="h-4.5 w-4.5 shrink-0" />
@@ -323,16 +280,15 @@ export default function CreateEventPage() {
             </div>
           )}
 
-          {/* Action buttons */}
           <div className="flex gap-3 justify-end border-t border-white/5 pt-6">
             <Link href="/admin">
               <Button type="button" variant="secondary" disabled={isSubmitting}>
                 Cancel
               </Button>
             </Link>
-            <Button 
-              type="submit" 
-              isLoading={isSubmitting} 
+            <Button
+              type="submit"
+              isLoading={isSubmitting}
               disabled={isSubmitting || parsedData.length === 0}
             >
               {isSubmitting ? uploadProgress : "Publish & Upload Event"}
@@ -341,12 +297,12 @@ export default function CreateEventPage() {
         </form>
       </Card>
 
-      {/* Footer for admin event creation */}
       <div className="text-center text-[10px] font-mono uppercase tracking-[0.12em] text-text-muted mt-8">
         Developed by{" "}
-        <a 
-          href="https://www.dotfreelancer.in/" 
-          target="_blank" 
+        <a
+          href="https://www.dotfreelancer.in/"
+          target="_blank"
+          rel="noopener noreferrer"
           className="text-brand-primary font-bold hover:underline"
         >
           dotfreelancer.in

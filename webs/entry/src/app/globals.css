@@ -15,8 +15,8 @@
   --color-text-secondary: #A3A3C2;
   --color-text-muted: #626285;
 
-  --font-sans: var(--font-plus-jakarta-sans), system-ui, -apple-system, sans-serif;
-  --font-mono: var(--font-space-grotesk), monospace;
+  --font-sans: "Plus Jakarta Sans Variable", system-ui, -apple-system, sans-serif;
+  --font-mono: "Space Grotesk Variable", monospace;
 }
 
 :root {

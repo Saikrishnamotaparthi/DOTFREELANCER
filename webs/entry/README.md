@@ -21,7 +21,7 @@ graph TD
 ## 2. Core Feature Set
 
 ### 📱 Gate Scanner Portal (`/`)
-* **Passkey Login:** Volunteers enter the designated event passcode (formatted as `DXXXX` e.g., `D8421`) to bind their device to a specific event node.
+* **Passkey Login:** Volunteers enter the designated event passcode (formatted as `DXXXXXX` e.g., `D8K42A`) to bind their device to a specific event node.
 * **Real-time QR Decoder:** Decodes participant barcodes using the camera stream via `html5-qrcode` overlay with target sweeps.
 * **Scan Validation Checks:**
   * **Success:** Triggers success indicators and updates the check-in count in the database.
@@ -31,7 +31,7 @@ graph TD
 
 ### 💼 Administration Panel (`/admin`)
 * **Event Grid Dashboard:** Lists active event nodes, displaying real-time check-in counts, registration ratios, progress bars, and status triggers (Active/Paused).
-* **Excel Guest List Import:** Automatically parses spreadsheets (`.xlsx` / `.xls` / `.csv`) in the browser. Employs chunked writes (500 rows per transaction) to write guest records. Exposes a **Download Sample Excel** template generator dynamically.
+* **Excel Guest List Import:** Automatically parses spreadsheets (`.xlsx` / `.csv`) in the browser. Employs chunked writes (500 rows per transaction) to write guest records. Exposes a **Download Sample Excel** template generator dynamically.
 * **Bulk Append Guests:** Allows administrators to upload subsequent Excel sheets to append new guests into an existing event, automatically skipping already registered ticket IDs.
 * **Access Access Control:** Exposes an admin user database panel to add or revoke standard admin email logins (only accessible by the Super Admin).
 * **Excel Report Exporter:** Download real-time logs containing check-in states, validation timestamps, and participant names.
@@ -43,7 +43,7 @@ graph TD
 * **Frontend:** Next.js 16 (App Router), React, TypeScript.
 * **Styling:** Tailwind CSS v4.0.0 (utilizing `@theme` configurations in `src/app/globals.css`).
 * **Database & Auth:** Firebase Auth (Google Sign-In) and Google Cloud Firestore.
-* **Parsing Utilities:** SheetJS (`xlsx`) for client-side workbook generation and reads.
+* **Parsing Utilities:** `read-excel-file` & `write-excel-file` for client-side `.xlsx` generation and reads, plus built-in CSV parsing.
 * **Icons:** `lucide-react`.
 
 ---
@@ -87,7 +87,17 @@ npm start
 
 ---
 
-## 5. Security Policies (`firestore.rules`)
+## 5. Deployment (Vercel)
+
+This project is configured for **Vercel** (`vercel.json` + Next.js App Router).
+
+1. Set the Vercel Project Root Directory to `webs/entry` (if deploying from the monorepo) or `.` if standalone.
+2. Add all variables from `.env.example` (`NEXT_PUBLIC_FIREBASE_*`, `GMAIL_USER`, `GMAIL_APP_PASSWORD`, `CONTACT_TO_EMAIL`) in **Vercel Project Settings → Environment Variables**.
+3. Ensure your Vercel production domain is added to **Firebase Console → Authentication → Settings → Authorized domains** so Google Sign-In works on `/admin`.
+
+---
+
+## 6. Security Policies (`firestore.rules`)
 
 To secure database nodes, configure the following Firestore Security rules:
 

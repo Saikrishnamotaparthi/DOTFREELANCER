@@ -1,4 +1,5 @@
 import React from "react";
+import Image from "next/image";
 
 interface LogoProps {
   className?: string;
@@ -7,22 +8,26 @@ interface LogoProps {
 }
 
 export default function Logo({ className = "", size = "md", showText = true }: LogoProps) {
-  const sizeClasses = {
-    sm: "h-6 w-auto",
-    md: "h-9 w-auto",
-    lg: "h-14 w-auto",
-    xl: "h-20 w-auto",
+  const sizeConfig = {
+    sm: { className: "h-6 w-6", px: 24 },
+    md: { className: "h-9 w-9", px: 36 },
+    lg: { className: "h-14 w-14", px: 56 },
+    xl: { className: "h-20 w-20", px: 80 },
   };
+
+  const { className: dimClass, px } = sizeConfig[size];
 
   return (
     <div className={`flex items-center gap-3 select-none ${className}`}>
-      {/* Official .de logo image asset */}
-      <img
+      <Image
         src="/logo.png"
         alt="dotentry Logo"
-        className={`${sizeClasses[size]} glow-glow transition-all duration-300 hover:scale-105 object-contain`}
+        width={px}
+        height={px}
+        priority
+        className={`${dimClass} glow-glow transition-all duration-300 hover:scale-105 object-contain`}
       />
-      
+
       {showText && (
         <span className="font-mono font-black tracking-tighter text-white">
           <span className="bg-gradient-to-r from-brand-accent to-brand-primary bg-clip-text text-transparent glow-text-cyan">

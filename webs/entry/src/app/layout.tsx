@@ -1,19 +1,7 @@
 import type { Metadata } from "next";
-import { Space_Grotesk, Plus_Jakarta_Sans } from "next/font/google";
-import { AuthProvider } from "@/context/AuthContext";
+import "@fontsource-variable/plus-jakarta-sans";
+import "@fontsource-variable/space-grotesk";
 import "./globals.css";
-
-const spaceGrotesk = Space_Grotesk({
-  variable: "--font-space-grotesk",
-  subsets: ["latin"],
-  weight: ["300", "400", "500", "600", "700"],
-});
-
-const plusJakartaSans = Plus_Jakarta_Sans({
-  variable: "--font-plus-jakarta-sans",
-  subsets: ["latin"],
-  weight: ["300", "400", "500", "600", "700", "800"],
-});
 
 export const metadata: Metadata = {
   title: "dotentry — Premium Event Entry System",
@@ -29,10 +17,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html
-      lang="en"
-      className={`${spaceGrotesk.variable} ${plusJakartaSans.variable} h-full antialiased`}
-    >
+    <html lang="en" className="h-full antialiased">
       <body className="min-h-full flex flex-col bg-navy-950 text-text-primary relative selection:bg-brand-primary/30 selection:text-white">
         {/* Animated Background Mesh Orbs */}
         <div className="fixed inset-0 z-0 overflow-hidden pointer-events-none">
@@ -40,12 +25,10 @@ export default function RootLayout({
           <div className="absolute bottom-[-10%] right-[-10%] w-[45vw] h-[45vw] rounded-full bg-brand-accent/5 blur-[100px] animate-orb-float-2" />
           <div className="grid-backdrop" />
         </div>
-        
-        <AuthProvider>
-          <div className="relative z-10 flex-1 flex flex-col">
-            {children}
-          </div>
-        </AuthProvider>
+
+        <div className="relative z-10 flex-1 flex flex-col">
+          {children}
+        </div>
       </body>
     </html>
   );
